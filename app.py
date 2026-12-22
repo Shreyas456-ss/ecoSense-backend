@@ -1,17 +1,25 @@
+
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from datetime import datetime, timezone
 from threading import Lock
+import math
 
 app = Flask(__name__)
 
-# Allow your EcoSense website to access this backend
+# Allow the EcoSense website to communicate with this backend
 CORS(app)
 
-# Store readings temporarily in memory
+# Temporary storage for sensor readings
 readings = []
 data_lock = Lock()
 
+
+def current_timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+# Check whether the backend is running
 @app.route("/", methods=["GET"])
 def home():
     return jsonify({
@@ -20,21 +28,28 @@ def home():
     })
 
 
-# ESP32 sends sensor readings here
+# Receive sensor readings from ESP32
 @app.route("/api/readings", methods=["POST"])
 def receive_reading():
+
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
-        return jsonify({"error": "Invalid JSON data"}), 400
+        return jsonify({
+            "error": "Invalid JSON data"
+        }), 400
 
     required_fields = [
-        "temperature", "humidity", "gas", "noise"
+        "temperature",
+        "humidity",
+        "gas",
+        "noise"
     ]
 
     reading = {}
 
     for field in required_fields:
+
         value = data.get(field)
 
         if value is None:
@@ -49,21 +64,20 @@ def receive_reading():
                 "error": f"Invalid value: {field}"
             }), 400
 
-        if not __import__("math").isfinite(value):
+        if not math.isfinite(value):
             return jsonify({
                 "error": f"Invalid value: {field}"
             }), 400
 
         reading[field] = value
 
-    reading["timestamp"] = datetime.now(
-        timezone.utc
-    ).isoformat()
+    # Use the backend's current time
+    reading["timestamp"] = current_timestamp()
 
     with data_lock:
         readings.append(reading)
 
-        # Keep the latest 1000 readings
+        # Keep only the latest 1000 readings
         if len(readings) > 1000:
             del readings[:-1000]
 
@@ -73,26 +87,48 @@ def receive_reading():
     }), 201
 
 
-# Website gets the latest sensor reading
+# Send the latest sensor reading to the website
 @app.route("/api/latest", methods=["GET"])
 def latest_reading():
+
     with data_lock:
+
         if not readings:
             return jsonify({
-                "error": "No sensor readings received yet"
-            }), 404
+                "temperature": None,
+                "humidity": None,
+                "gas": None,
+                "noise": None,
+                "timestamp": current_timestamp()
+            })
 
         return jsonify(readings[-1])
 
 
-# Website gets sensor history
+# Send sensor reading history to the website
 @app.route("/api/history", methods=["GET"])
 def reading_history():
+
     with data_lock:
         return jsonify({
             "readings": list(readings)
         })
 
 
+# Health check endpoint
+@app.route("/api/health", methods=["GET"])
+def health_check():
+
+    return jsonify({
+        "status": "online",
+        "message": "EcoSense backend is working"
+    })
+
+
+# Start the Flask server
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    app.run(
+        host="0.0.0.0",
+        port=5000,
+        debug=False
+    )
